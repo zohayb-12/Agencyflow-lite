@@ -10,6 +10,7 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 
+import db as db_module
 from db import (
     create_client,
     create_meeting_record,
@@ -80,6 +81,19 @@ def _get_gemini_key() -> str:
     return os.getenv("GEMINI_API_KEY", "").strip()
 
 
+def _guess_audio_mime(filename: str, declared_mime: str | None) -> str:
+    if declared_mime and "/" in declared_mime:
+        return declared_mime
+    ext = Path(filename or "").suffix.lower()
+    return {
+        ".mp3": "audio/mpeg",
+        ".wav": "audio/wav",
+        ".m4a": "audio/mp4",
+        ".ogg": "audio/ogg",
+        ".webm": "audio/webm",
+    }.get(ext, "audio/mpeg")
+
+
 def extract_meeting_unified(notes: str, audio_files: list | None = None) -> dict:
     api_key = _get_gemini_key()
     if not api_key:
@@ -109,12 +123,18 @@ Meeting notes:
 
     contents: list = [prompt]
     for audio in audio_files or []:
+        raw_bytes = audio.getvalue()
+        if not raw_bytes:
+            continue
         contents.append(
             types.Part.from_bytes(
-                data=audio.getvalue(),
-                mime_type=audio.type or "audio/mpeg",
+                data=raw_bytes,
+                mime_type=_guess_audio_mime(getattr(audio, "name", ""), getattr(audio, "type", None)),
             )
         )
+
+    if len(contents) == 1 and not (notes and notes.strip()):
+        raise ValueError("Uploaded audio clips appear empty.")
 
     models_to_try = [
         "gemini-3.5-flash-lite",
@@ -152,7 +172,24 @@ Meeting notes:
     if not isinstance(data, dict):
         raise ValueError("Model did not return a JSON object.")
     data.setdefault("summary", "")
-    data.setdefault("tasks", [])
+    tasks = data.get("tasks")
+    if not isinstance(tasks, list):
+        tasks = []
+    cleaned_tasks = []
+    for item in tasks:
+        if isinstance(item, dict):
+            status = item.get("status", "To Do")
+            if status not in ("To Do", "In Progress", "Done"):
+                status = "To Do"
+            cleaned_tasks.append(
+                {
+                    "task": str(item.get("task", "")).strip(),
+                    "owner": str(item.get("owner", "TBD")).strip() or "TBD",
+                    "due_date": str(item.get("due_date", "TBD")).strip() or "TBD",
+                    "status": status,
+                }
+            )
+    data["tasks"] = [t for t in cleaned_tasks if t["task"]]
     return data
 
 
@@ -191,11 +228,48 @@ def _save_meeting_and_tasks(client_id, title: str, raw_notes: str, summary: str,
     clear_db_cache()
 
 
+def _delete_tasks_from_db(task_ids: list) -> tuple[bool, str]:
+    ids = [tid for tid in task_ids if tid is not None]
+    if not ids:
+        return True, "No tasks to delete."
+
+    bulk_fn = getattr(db_module, "delete_tasks_bulk", None) or getattr(db_module, "clear_tasks", None)
+    if callable(bulk_fn):
+        _call_with_supported_kwargs(bulk_fn, ids=ids, task_ids=ids)
+        return True, f"Deleted {len(ids)} task(s)."
+
+    single_fn = getattr(db_module, "delete_task", None)
+    if callable(single_fn):
+        for tid in ids:
+            _call_with_supported_kwargs(single_fn, task_id=tid, id=tid)
+        return True, f"Deleted {len(ids)} task(s)."
+
+    return (
+        False,
+        "db.py mein delete_task / delete_tasks_bulk helper missing hai. Neeche diya hua snippet add kar do.",
+    )
+
+
+def _clear_extraction_state(reset_audio: bool = False):
+    for k in (
+        "extracted_result",
+        "extracted_client_id",
+        "extracted_title",
+        "extracted_notes",
+    ):
+        st.session_state.pop(k, None)
+    if reset_audio:
+        st.session_state["audio_reset"] = st.session_state.get("audio_reset", 0) + 1
+
+
 if "active_page" not in st.session_state:
     st.session_state["active_page"] = "Meetings & AI Extractor"
 
-if "save_toast_msg" in st.session_state:
-    st.toast(st.session_state.pop("save_toast_msg"))
+if "audio_reset" not in st.session_state:
+    st.session_state["audio_reset"] = 0
+
+if "toast_msg" in st.session_state:
+    st.toast(st.session_state.pop("toast_msg"))
 
 try:
     clients = cached_list_clients()
@@ -205,6 +279,7 @@ except Exception as db_err:
     clients, all_tasks_preview = [], []
 
 client_map = {c["name"]: c["id"] for c in clients if "name" in c and "id" in c}
+client_name_by_id = {v: k for k, v in client_map.items()}
 
 nav_items = [
     ("Clients", "01  Clients"),
@@ -231,6 +306,7 @@ with st.sidebar:
             use_container_width=True,
         ):
             st.session_state["active_page"] = page_key
+            st.session_state.pop("confirm_clear_tasks", None)
             st.rerun()
 
     c_stat1, c_stat2 = st.columns(2)
@@ -263,7 +339,7 @@ try:
                         retainer=retainer.strip(),
                     )
                     clear_db_cache()
-                    st.success("Client added.")
+                    st.session_state["toast_msg"] = "Client added."
                     st.rerun()
                 else:
                     st.warning("Client name required.")
@@ -295,6 +371,7 @@ try:
                 "Upload Meeting Audio Clips (multiple allowed)",
                 type=["mp3", "wav", "m4a", "ogg", "webm"],
                 accept_multiple_files=True,
+                key=f"audio_uploader_{st.session_state['audio_reset']}",
             )
             st.markdown("</div>", unsafe_allow_html=True)
 
@@ -323,7 +400,16 @@ try:
                 st.markdown("### Extracted Tasks Preview")
                 st.json(res.get("tasks", []))
 
-                if st.button("Save Meeting & Tasks to Supabase"):
+                col_save, col_clear = st.columns([2, 1])
+                save_clicked = col_save.button("Save Meeting & Tasks to Supabase", use_container_width=True)
+                clear_clicked = col_clear.button("Clear Preview & Audio", use_container_width=True)
+
+                if clear_clicked:
+                    _clear_extraction_state(reset_audio=True)
+                    st.session_state["toast_msg"] = "Preview cleared."
+                    st.rerun()
+
+                if save_clicked:
                     try:
                         _save_meeting_and_tasks(
                             client_id=st.session_state["extracted_client_id"],
@@ -332,14 +418,8 @@ try:
                             summary=res.get("summary", ""),
                             tasks=res.get("tasks", []),
                         )
-                        for k in (
-                            "extracted_result",
-                            "extracted_client_id",
-                            "extracted_title",
-                            "extracted_notes",
-                        ):
-                            st.session_state.pop(k, None)
-                        st.session_state["save_toast_msg"] = "Saved to Supabase."
+                        _clear_extraction_state(reset_audio=True)
+                        st.session_state["toast_msg"] = "Saved to Supabase."
                         st.rerun()
                     except Exception as e:
                         st.error(f"Save error: {e}")
@@ -351,33 +431,93 @@ try:
             unsafe_allow_html=True,
         )
         filter_options = ["All"] + list(client_map.keys())
-        selected_filter = st.selectbox("Filter by Client", filter_options)
+        col_filter, col_done, col_clear = st.columns([2.2, 1, 1.2])
+        selected_filter = col_filter.selectbox("Filter by Client", filter_options)
         client_filter_id = None if selected_filter == "All" else client_map.get(selected_filter)
 
         tasks = cached_list_tasks(client_filter_id)
         if client_filter_id is not None and tasks and "client_id" in tasks[0]:
             tasks = [t for t in tasks if t.get("client_id") == client_filter_id]
 
+        done_ids = [t.get("id") for t in tasks if t.get("status") == "Done" and t.get("id") is not None]
+        scope_ids = [t.get("id") for t in tasks if t.get("id") is not None]
+
+        with col_done:
+            st.write("")
+            if st.button(f"Clear Done ({len(done_ids)})", disabled=not done_ids, use_container_width=True):
+                ok, msg = _delete_tasks_from_db(done_ids)
+                if ok:
+                    clear_db_cache()
+                    st.session_state["toast_msg"] = msg
+                    st.rerun()
+                else:
+                    st.error(msg)
+
+        with col_clear:
+            st.write("")
+            clear_label = "Clear Filtered" if client_filter_id is not None else "Clear All Tasks"
+            if st.button(clear_label, disabled=not scope_ids, use_container_width=True):
+                st.session_state["confirm_clear_tasks"] = selected_filter
+                st.rerun()
+
+        if st.session_state.get("confirm_clear_tasks") == selected_filter and scope_ids:
+            st.warning(f"Confirm: '{selected_filter}' ke {len(scope_ids)} task(s) permanently delete karne hain?")
+            c_yes, c_no = st.columns([1, 1])
+            if c_yes.button("Yes, Delete", type="primary", use_container_width=True):
+                ok, msg = _delete_tasks_from_db(scope_ids)
+                st.session_state.pop("confirm_clear_tasks", None)
+                if ok:
+                    clear_db_cache()
+                    st.session_state["toast_msg"] = msg
+                    st.rerun()
+                else:
+                    st.error(msg)
+            if c_no.button("Cancel", use_container_width=True):
+                st.session_state.pop("confirm_clear_tasks", None)
+                st.rerun()
+
         statuses = ["To Do", "In Progress", "Done"]
 
-        for t in tasks:
+        if not tasks:
+            st.info("No tasks in this view.")
+
+        for idx_row, t in enumerate(tasks):
+            tid = t.get("id")
+            key_base = tid if tid is not None else f"row_{idx_row}"
+            client_label = client_name_by_id.get(t.get("client_id"), "")
             st.markdown('<div class="af-panel">', unsafe_allow_html=True)
-            col1, col2, col3, col4 = st.columns([4, 2, 2, 2])
-            col1.markdown(f"**{t.get('task', '')}**")
+            col1, col2, col3, col4, col5 = st.columns([3.8, 1.8, 1.8, 1.8, 0.9])
+            title_txt = f"**{t.get('task', '')}**"
+            if client_label:
+                title_txt += f"  ·  `{client_label}`"
+            col1.markdown(title_txt)
             col2.caption(f"Owner: {t.get('owner', 'TBD')}")
             col3.caption(f"Due: {t.get('due_date', 'TBD')}")
             current_status = t.get("status", "To Do")
-            idx = statuses.index(current_status) if current_status in statuses else 0
+            s_idx = statuses.index(current_status) if current_status in statuses else 0
             new_status = col4.selectbox(
                 "Status",
                 statuses,
-                index=idx,
-                key=f"status_{t.get('id')}",
+                index=s_idx,
+                key=f"status_{key_base}",
                 label_visibility="collapsed",
             )
+            delete_clicked = col5.button("✕", key=f"del_{key_base}", help="Delete task")
             st.markdown("</div>", unsafe_allow_html=True)
-            if new_status != current_status:
-                update_task_status(t["id"], new_status)
+
+            if delete_clicked:
+                if tid is None:
+                    st.error("Task ID missing; sync data first.")
+                else:
+                    ok, msg = _delete_tasks_from_db([tid])
+                    if ok:
+                        clear_db_cache()
+                        st.session_state["toast_msg"] = msg
+                        st.rerun()
+                    else:
+                        st.error(msg)
+            elif new_status != current_status and tid is not None:
+                update_task_status(tid, new_status)
                 clear_db_cache()
                 st.rerun()
 except Exception as page_err:
