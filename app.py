@@ -13,10 +13,7 @@ from google.genai import types
 import db as db_module
 from db import (
     create_client,
-    create_meeting_record,
     create_tasks_bulk,
-    delete_task,
-    delete_tasks_bulk,
     list_clients,
     list_tasks,
     update_task_status,
@@ -210,15 +207,42 @@ Meeting notes:
     }
 
 
+def _create_meeting_safe(client_id, title: str, raw_notes: str, summary: str):
+    fn = getattr(db_module, "create_meeting_record", None)
+    if callable(fn):
+        try:
+            return _call_with_supported_kwargs(
+                fn,
+                client_id=client_id,
+                title=title,
+                raw_notes=raw_notes,
+                notes=raw_notes,
+                summary=summary,
+            )
+        except Exception as exc:
+            msg = str(exc)
+            if "PGRST204" not in msg and "notes" not in msg.lower():
+                raise
+
+    sb = getattr(db_module, "supabase", None)
+    if sb is None:
+        raise RuntimeError("Supabase client not found in db.py.")
+
+    payload = {
+        "client_id": client_id,
+        "title": title,
+        "summary": summary,
+    }
+    try:
+        res = sb.table("meetings").insert(payload).execute()
+        return res.data[0] if getattr(res, "data", None) else payload
+    except Exception:
+        res = sb.table("meetings").insert({"client_id": client_id, "title": title}).execute()
+        return res.data[0] if getattr(res, "data", None) else payload
+
+
 def _save_meeting_and_tasks(client_id, title: str, raw_notes: str, summary: str, tasks: list):
-    meeting_row = _call_with_supported_kwargs(
-        create_meeting_record,
-        client_id=client_id,
-        title=title,
-        raw_notes=raw_notes,
-        notes=raw_notes,
-        summary=summary,
-    )
+    meeting_row = _create_meeting_safe(client_id, title, raw_notes, summary)
     if isinstance(meeting_row, dict):
         meeting_id = meeting_row.get("id")
     elif isinstance(meeting_row, (list, tuple)) and meeting_row:
@@ -250,15 +274,23 @@ def _delete_tasks_from_db(task_ids: list) -> tuple[bool, str]:
     if not ids:
         return True, "No tasks to delete."
 
-    bulk_fn = getattr(db_module, "delete_tasks_bulk", None) or delete_tasks_bulk
+    bulk_fn = getattr(db_module, "delete_tasks_bulk", None)
     if callable(bulk_fn):
         _call_with_supported_kwargs(bulk_fn, ids=ids, task_ids=ids)
         return True, f"Deleted {len(ids)} task(s)."
 
-    single_fn = getattr(db_module, "delete_task", None) or delete_task
-    for tid in ids:
-        _call_with_supported_kwargs(single_fn, task_id=tid, id=tid)
-    return True, f"Deleted {len(ids)} task(s)."
+    single_fn = getattr(db_module, "delete_task", None)
+    if callable(single_fn):
+        for tid in ids:
+            _call_with_supported_kwargs(single_fn, task_id=tid, id=tid)
+        return True, f"Deleted {len(ids)} task(s)."
+
+    sb = getattr(db_module, "supabase", None)
+    if sb is not None:
+        sb.table("tasks").delete().in_("id", ids).execute()
+        return True, f"Deleted {len(ids)} task(s)."
+
+    return False, "Supabase client missing in db.py."
 
 
 def _clear_extraction_state(reset_audio: bool = False):
