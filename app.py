@@ -1,27 +1,93 @@
 import json
 import os
 import re
+import time
+import streamlit as st
 from dotenv import load_dotenv
 from google import genai
-import streamlit as st
+from google.genai import types
 
 from db import (
-    create_client_record,
-    create_meeting_record,
-    create_tasks_bulk,
-    list_clients,
-    list_meetings,
-    list_tasks,
+    create_client,
+    load_clients,
+    load_meetings,
+    load_tasks,
+    save_meeting_with_tasks,
     update_task_status,
 )
 
 load_dotenv()
 
 st.set_page_config(
-    page_title="AgencyFlow Lite (v2)",
+    page_title="AgencyFlow Lite",
     page_icon="⚡",
     layout="wide",
+    initial_sidebar_state="expanded",
 )
+
+CUSTOM_CSS = """
+<style>
+    .stApp {
+        background:
+            radial-gradient(circle at 12% 8%, rgba(139, 92, 246, 0.18), transparent 36%),
+            radial-gradient(circle at 88% 18%, rgba(45, 212, 191, 0.09), transparent 34%),
+            #090711;
+        color: #F4F2FF;
+    }
+    [data-testid="stSidebar"] {
+        background: linear-gradient(180deg, #100B20 0%, #0B0715 100%);
+        border-right: 1px solid rgba(167, 139, 250, 0.16);
+    }
+    .af-hero {
+        background: linear-gradient(135deg, rgba(139, 92, 246, 0.18), rgba(18, 12, 36, 0.92));
+        border: 1px solid rgba(167, 139, 250, 0.28);
+        border-radius: 18px;
+        padding: 20px 24px;
+        margin-bottom: 18px;
+    }
+    .af-hero h1 {
+        margin: 0;
+        font-size: 1.65rem;
+        letter-spacing: -0.02em;
+        color: #FFFFFF;
+    }
+    .af-hero p {
+        margin: 6px 0 0;
+        color: #C4B5FD;
+        font-size: 0.94rem;
+    }
+    .af-card {
+        background: rgba(20, 14, 38, 0.82);
+        border: 1px solid rgba(167, 139, 250, 0.18);
+        border-radius: 14px;
+        padding: 16px 18px;
+        margin-bottom: 12px;
+    }
+    .af-pill {
+        display: inline-block;
+        padding: 3px 10px;
+        border-radius: 999px;
+        font-size: 0.78rem;
+        font-weight: 600;
+        background: rgba(45, 212, 191, 0.14);
+        color: #5EEAD4;
+        border: 1px solid rgba(45, 212, 191, 0.35);
+        margin-bottom: 8px;
+    }
+    .stButton > button, .stFormSubmitButton > button {
+        background: linear-gradient(135deg, #7C3AED, #6D28D9);
+        color: #FFFFFF;
+        border: 1px solid rgba(196, 181, 253, 0.35);
+        border-radius: 10px;
+        font-weight: 600;
+    }
+    .stButton > button:hover, .stFormSubmitButton > button:hover {
+        border-color: #2DD4BF;
+        color: #FFFFFF;
+    }
+</style>
+"""
+st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
 
 def _get_gemini_key() -> str:
@@ -33,178 +99,203 @@ def _get_gemini_key() -> str:
     return os.getenv("GEMINI_API_KEY", "").strip()
 
 
-def extract_meeting_with_gemini(notes: str) -> dict:
+def extract_meeting_unified(notes: str, audio_files: list | None = None) -> dict:
     api_key = _get_gemini_key()
     if not api_key:
         raise RuntimeError("Missing GEMINI_API_KEY in .env or Streamlit secrets.")
 
     client = genai.Client(api_key=api_key)
     prompt = f"""
-You are an agency project manager assistant.
-Analyze the following meeting notes and return ONLY valid JSON (no markdown fences) with this exact structure:
+You are a senior agency project manager.
+Combine the text meeting notes AND all attached audio clips into ONE unified extraction.
+Deduplicate overlapping action items across text and audio.
+Return ONLY valid JSON (no markdown fences) with this exact schema:
 {{
-  "summary": "2-3 sentence concise summary",
+  "summary": "Concise 2-4 sentence unified summary covering text and audio",
   "tasks": [
     {{
-      "task": "actionable task",
-      "owner": "person or role or TBD",
-      "due_date": "date or TBD",
+      "task": "Clear actionable task",
+      "owner": "Person/role or TBD",
+      "due_date": "Date/day or TBD",
       "status": "To Do"
     }}
   ]
 }}
 
 Meeting notes:
-{notes}
+{notes.strip() if notes and notes.strip() else "None provided; rely on attached audio clips."}
 """.strip()
 
-    response = client.models.generate_content(
-        model="gemini-3.5-flash-lite",
-        contents=prompt,
-    )
-    text = (response.text or "").strip()
-    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE).strip()
-    data = json.loads(text)
+    contents: list = [prompt]
+    for audio in audio_files or []:
+        contents.append(
+            types.Part.from_bytes(
+                data=audio.getvalue(),
+                mime_type=audio.type or "audio/mpeg",
+            )
+        )
+
+    models_to_try = [
+        "gemini-3.5-flash-lite",
+        "gemini-2.5-flash-lite",
+        "gemini-flash-latest",
+    ]
+    response = None
+    last_exc = None
+
+    for model_name in models_to_try:
+        for attempt in range(2):
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=contents,
+                )
+                break
+            except Exception as exc:
+                last_exc = exc
+                msg = str(exc)
+                if "503" in msg or "UNAVAILABLE" in msg or "429" in msg:
+                    time.sleep(2 * (attempt + 1))
+                    continue
+                raise
+        if response is not None:
+            break
+
+    if response is None:
+        raise last_exc
+
+    raw_text = (response.text or "").strip()
+    raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text, flags=re.IGNORECASE).strip()
+    data = json.loads(raw_text)
     if not isinstance(data, dict):
-        raise ValueError("Gemini output was not a JSON object.")
+        raise ValueError("Model did not return a JSON object.")
     data.setdefault("summary", "")
     data.setdefault("tasks", [])
     return data
 
 
-st.title("AgencyFlow Lite (v2)")
-st.caption("Streamlit + Gemini API + Supabase PostgreSQL")
-
-page = st.sidebar.radio(
-    "Navigation",
-    ["Clients", "Meetings & AI Extractor", "Tasks"],
-)
-
-try:
-    clients = list_clients()
-except Exception as exc:
-    st.error(f"Supabase connection error: {exc}")
-    st.stop()
-
-client_map = {c["name"]: c["id"] for c in clients}
-id_to_name = {c["id"]: c["name"] for c in clients}
-
-if page == "Clients":
-    st.subheader("Clients")
-    with st.form("add_client_form", clear_on_submit=True):
-        name = st.text_input("Client Name")
-        status = st.selectbox("Status", ["Active", "Onboarding", "Paused"])
-        submitted = st.form_submit_button("Add Client")
-        if submitted:
-            if not name.strip():
-                st.warning("Client name required.")
-            else:
-                create_client_record(name, status)
-                st.success(f"Added client: {name}")
-                st.rerun()
-
-    st.dataframe(
-        [
-            {
-                "Name": c.get("name"),
-                "Status": c.get("status"),
-                "Created": c.get("created_at"),
-            }
-            for c in clients
-        ],
-        use_container_width=True,
+with st.sidebar:
+    st.markdown("### ⚡ AgencyFlow Lite")
+    st.caption("Client ops, unified AI notes & task board")
+    page = st.radio(
+        "Navigation",
+        ["Clients", "Meetings & AI Extractor", "Tasks"],
+        label_visibility="collapsed",
     )
 
-elif page == "Meetings & AI Extractor":
-    st.subheader("Meetings & AI Extractor")
-    client_names = ["None"] + list(client_map.keys())
-    selected_client_name = st.selectbox("Client", client_names)
-    selected_client_id = None if selected_client_name == "None" else client_map[selected_client_name]
+clients = load_clients() or []
+client_map = {c["name"]: c["id"] for c in clients if "name" in c and "id" in c}
 
-    title = st.text_input("Meeting Title")
-    raw_notes = st.text_area("Raw Meeting Notes", height=180)
-
-    if "ai_draft" not in st.session_state:
-        st.session_state.ai_draft = None
-
-    if st.button("Extract Summary & Tasks with Gemini"):
-        if not raw_notes.strip():
-            st.warning("Paste meeting notes first.")
-        else:
-            with st.spinner("Extracting with Gemini..."):
-                try:
-                    st.session_state.ai_draft = extract_meeting_with_gemini(raw_notes)
-                except Exception as exc:
-                    st.error(f"Gemini error: {exc}")
-
-    if st.session_state.ai_draft:
-        draft = st.session_state.ai_draft
-        summary_edit = st.text_area("AI Summary", value=draft.get("summary", ""), height=100)
-        tasks_preview = draft.get("tasks", [])
-        st.write("Extracted Tasks Preview:")
-        st.json(tasks_preview)
-
-        if st.button("Save Meeting & Tasks to Supabase"):
-            if not title.strip():
-                st.warning("Enter a meeting title before saving.")
-            else:
-                meeting = create_meeting_record(
-                    title=title,
-                    raw_notes=raw_notes,
-                    ai_summary=summary_edit,
-                    client_id=selected_client_id,
-                )
-                meeting_id = meeting.get("id")
-                task_rows = [
-                    {
-                        "meeting_id": meeting_id,
-                        "client_id": selected_client_id,
-                        "task": str(t.get("task", "")).strip(),
-                        "owner": str(t.get("owner", "TBD")).strip() or "TBD",
-                        "due_date": str(t.get("due_date", "TBD")).strip() or "TBD",
-                        "status": str(t.get("status", "To Do")).strip() or "To Do",
-                    }
-                    for t in tasks_preview
-                    if str(t.get("task", "")).strip()
-                ]
-                create_tasks_bulk(task_rows)
-                st.session_state.ai_draft = None
-                st.success(f"Saved meeting and {len(task_rows)} tasks.")
+if page == "Clients":
+    st.markdown(
+        '<div class="af-hero"><div class="af-pill">ROSTER</div>'
+        "<h1>Clients</h1><p>Manage active accounts and retainers.</p></div>",
+        unsafe_allow_html=True,
+    )
+    with st.form("add_client_form", clear_on_submit=True):
+        col1, col2 = st.columns(2)
+        name = col1.text_input("Client Name")
+        retainer = col2.text_input("Retainer / Notes (optional)")
+        if st.form_submit_button("Add Client"):
+            if name.strip():
+                create_client(name.strip(), retainer.strip())
+                st.success("Client added.")
                 st.rerun()
+            else:
+                st.warning("Client name required.")
 
-    st.divider()
-    st.markdown("### Saved Meetings")
-    meetings = list_meetings()
-    for m in meetings:
-        cname = id_to_name.get(m.get("client_id"), "Unassigned")
-        with st.expander(f"{m.get('title')} — {cname}"):
-            st.write("**Summary:**", m.get("ai_summary") or "—")
-            st.write("**Notes:**", m.get("raw_notes") or "—")
+    for c in clients:
+        st.markdown(
+            f'<div class="af-card"><strong>{c.get("name", "")}</strong>'
+            f'<br><span style="color:#A78BFA;font-size:0.88rem;">{c.get("notes", "") or "Active account"}</span></div>',
+            unsafe_allow_html=True,
+        )
+
+elif page == "Meetings & AI Extractor":
+    st.markdown(
+        '<div class="af-hero"><div class="af-pill">UNIFIED AI</div>'
+        "<h1>Meetings & AI Extractor</h1>"
+        "<p>Merge text notes with multiple audio clips into one summary and task list.</p></div>",
+        unsafe_allow_html=True,
+    )
+
+    if not client_map:
+        st.info("Pehle Clients tab mein kam az kam ek client add kar lo.")
+    else:
+        selected_client_name = st.selectbox("Client", list(client_map.keys()))
+        meeting_title = st.text_input("Meeting Title", placeholder="Weekly Sync & Ads Review")
+        raw_notes = st.text_area("Meeting Notes (optional if audio uploaded)", height=150)
+        uploaded_audios = st.file_uploader(
+            "Upload Meeting Audio Clips (multiple allowed)",
+            type=["mp3", "wav", "m4a", "ogg", "webm"],
+            accept_multiple_files=True,
+        )
+
+        if uploaded_audios:
+            st.caption("Attached clips: " + ", ".join(f.name for f in uploaded_audios))
+
+        if st.button("Extract Unified Summary & Tasks"):
+            if not raw_notes.strip() and not uploaded_audios:
+                st.warning("Text notes ya kam az kam ek audio file do.")
+            else:
+                with st.spinner("Extracting unified summary and tasks..."):
+                    try:
+                        result = extract_meeting_unified(raw_notes, uploaded_audios)
+                        st.session_state["extracted_result"] = result
+                        st.session_state["extracted_client_id"] = client_map[selected_client_name]
+                        st.session_state["extracted_title"] = meeting_title.strip() or f"{selected_client_name} Sync"
+                        st.session_state["extracted_notes"] = raw_notes.strip()
+                    except Exception as e:
+                        st.error(f"Gemini error: {e}")
+
+        if "extracted_result" in st.session_state:
+            res = st.session_state["extracted_result"]
+            st.markdown("### Unified Summary")
+            st.markdown(f'<div class="af-card">{res.get("summary", "")}</div>', unsafe_allow_html=True)
+
+            st.markdown("### Extracted Tasks Preview")
+            st.json(res.get("tasks", []))
+
+            if st.button("Save Meeting & Tasks to Supabase"):
+                try:
+                    save_meeting_with_tasks(
+                        client_id=st.session_state["extracted_client_id"],
+                        title=st.session_state["extracted_title"],
+                        raw_notes=st.session_state["extracted_notes"],
+                        summary=res.get("summary", ""),
+                        tasks=res.get("tasks", []),
+                    )
+                    st.success("Saved to Supabase.")
+                except Exception as e:
+                    st.error(f"Save error: {e}")
 
 elif page == "Tasks":
-    st.subheader("Tasks")
-    filter_choice = st.selectbox("Filter by Client", ["All"] + list(client_map.keys()))
-    filter_id = None if filter_choice == "All" else client_map[filter_choice]
-    tasks = list_tasks(client_id=filter_id)
+    st.markdown(
+        '<div class="af-hero"><div class="af-pill">EXECUTION</div>'
+        "<h1>Tasks Board</h1><p>Track deliverables, owners, deadlines, and status.</p></div>",
+        unsafe_allow_html=True,
+    )
+    filter_options = ["All"] + list(client_map.keys())
+    selected_filter = st.selectbox("Filter by Client", filter_options)
+    client_filter_id = None if selected_filter == "All" else client_map.get(selected_filter)
 
-    if not tasks:
-        st.info("No tasks yet.")
-    else:
-        for t in tasks:
-            col1, col2, col3, col4 = st.columns([4, 2, 2, 2])
-            col1.write(t.get("task"))
-            col2.write(f"Owner: {t.get('owner', 'TBD')}")
-            col3.write(f"Due: {t.get('due_date', 'TBD')}")
-            current_status = t.get("status", "To Do")
-            statuses = ["To Do", "In Progress", "Done"]
-            idx = statuses.index(current_status) if current_status in statuses else 0
-            new_status = col4.selectbox(
-                "Status",
-                statuses,
-                index=idx,
-                key=f"status_{t['id']}",
-                label_visibility="collapsed",
-            )
-            if new_status != current_status:
-                update_task_status(t["id"], new_status)
-                st.rerun()
+    tasks = load_tasks(client_filter_id) or []
+    statuses = ["To Do", "In Progress", "Done"]
+
+    for t in tasks:
+        col1, col2, col3, col4 = st.columns([4, 2, 2, 2])
+        col1.markdown(f"**{t.get('task', '')}**")
+        col2.caption(f"Owner: {t.get('owner', 'TBD')}")
+        col3.caption(f"Due: {t.get('due_date', 'TBD')}")
+        current_status = t.get("status", "To Do")
+        idx = statuses.index(current_status) if current_status in statuses else 0
+        new_status = col4.selectbox(
+            "Status",
+            statuses,
+            index=idx,
+            key=f"status_{t.get('id')}",
+            label_visibility="collapsed",
+        )
+        if new_status != current_status:
+            update_task_status(t["id"], new_status)
+            st.rerun()
