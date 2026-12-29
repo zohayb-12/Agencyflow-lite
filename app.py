@@ -117,7 +117,6 @@ Meeting notes:
         )
 
     models_to_try = [
-        "gemini-2.5-flash-lite",
         "gemini-3.5-flash-lite",
         "gemini-flash-latest",
     ]
@@ -138,6 +137,8 @@ Meeting notes:
                 if "503" in msg or "UNAVAILABLE" in msg or "429" in msg:
                     time.sleep(1)
                     continue
+                if "404" in msg or "NOT_FOUND" in msg:
+                    break
                 raise
         if response is not None:
             break
@@ -352,7 +353,7 @@ try:
             col1, col2, col3, col4 = st.columns([4, 2, 2, 2])
             col1.markdown(f"**{t.get('task', '')}**")
             col2.caption(f"Owner: {t.get('owner', 'TBD')}")
-            col3.caption(f"Due: {t.get('due_date', 'TBD')}")
+            col3.caption(f"Due: {t.Push_date if hasattr(t, 'Push_date') else t.get('due_date', 'TBD')}")
             current_status = t.get("status", "To Do")
             idx = statuses.index(current_status) if current_status in statuses else 0
             new_status = col4.selectbox(
