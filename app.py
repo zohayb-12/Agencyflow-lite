@@ -186,7 +186,9 @@ def _save_meeting_and_tasks(client_id, title: str, raw_notes: str, summary: str,
         meeting_id=meeting_id,
         client_id=client_id,
         tasks=normalized_tasks,
+        rows=normalized_tasks,
     )
+    
     clear_db_cache()
 
 
