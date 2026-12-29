@@ -83,3 +83,13 @@ def create_tasks_bulk(rows: list[dict]) -> list[dict]:
 def update_task_status(task_id: str, status: str) -> None:
     sb = get_supabase()
     sb.table("tasks").update({"status": status}).eq("id", task_id).execute()
+
+    
+    def delete_task(task_id):
+    return supabase.table("tasks").delete().eq("id", task_id).execute()
+
+
+def delete_tasks_bulk(ids):
+    if not ids:
+        return None
+    return supabase.table("tasks").delete().in_("id", ids).execute()
