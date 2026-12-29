@@ -15,6 +15,8 @@ from db import (
     create_client,
     create_meeting_record,
     create_tasks_bulk,
+    delete_task,
+    delete_tasks_bulk,
     list_clients,
     list_tasks,
     update_task_status,
@@ -35,8 +37,17 @@ def load_css(css_path: str) -> str:
     return Path(css_path).read_text(encoding="utf-8")
 
 
-css_file = Path(__file__).parent / "assets" / "style.css"
-if css_file.exists():
+def _resolve_css_file() -> Path | None:
+    base = Path(__file__).parent
+    for rel in ("assets/style.css", "Assets/style.css"):
+        candidate = base / rel
+        if candidate.exists():
+            return candidate
+    return None
+
+
+css_file = _resolve_css_file()
+if css_file is not None:
     st.markdown(f"<style>\n{load_css(str(css_file))}\n</style>", unsafe_allow_html=True)
 
 
@@ -171,26 +182,32 @@ Meeting notes:
     data = json.loads(raw_text)
     if not isinstance(data, dict):
         raise ValueError("Model did not return a JSON object.")
-    data.setdefault("summary", "")
+
     tasks = data.get("tasks")
     if not isinstance(tasks, list):
         tasks = []
+
     cleaned_tasks = []
     for item in tasks:
         if isinstance(item, dict):
             status = item.get("status", "To Do")
             if status not in ("To Do", "In Progress", "Done"):
                 status = "To Do"
-            cleaned_tasks.append(
-                {
-                    "task": str(item.get("task", "")).strip(),
-                    "owner": str(item.get("owner", "TBD")).strip() or "TBD",
-                    "due_date": str(item.get("due_date", "TBD")).strip() or "TBD",
-                    "status": status,
-                }
-            )
-    data["tasks"] = [t for t in cleaned_tasks if t["task"]]
-    return data
+            task_text = str(item.get("task", "")).strip()
+            if task_text:
+                cleaned_tasks.append(
+                    {
+                        "task": task_text,
+                        "owner": str(item.get("owner", "TBD")).strip() or "TBD",
+                        "due_date": str(item.get("due_date", "TBD")).strip() or "TBD",
+                        "status": status,
+                    }
+                )
+
+    return {
+        "summary": str(data.get("summary", "")).strip(),
+        "tasks": cleaned_tasks,
+    }
 
 
 def _save_meeting_and_tasks(client_id, title: str, raw_notes: str, summary: str, tasks: list):
@@ -220,10 +237,10 @@ def _save_meeting_and_tasks(client_id, title: str, raw_notes: str, summary: str,
 
     _call_with_supported_kwargs(
         create_tasks_bulk,
+        rows=normalized_tasks,
+        tasks=normalized_tasks,
         meeting_id=meeting_id,
         client_id=client_id,
-        tasks=normalized_tasks,
-        rows=normalized_tasks,
     )
     clear_db_cache()
 
@@ -233,21 +250,15 @@ def _delete_tasks_from_db(task_ids: list) -> tuple[bool, str]:
     if not ids:
         return True, "No tasks to delete."
 
-    bulk_fn = getattr(db_module, "delete_tasks_bulk", None) or getattr(db_module, "clear_tasks", None)
+    bulk_fn = getattr(db_module, "delete_tasks_bulk", None) or delete_tasks_bulk
     if callable(bulk_fn):
         _call_with_supported_kwargs(bulk_fn, ids=ids, task_ids=ids)
         return True, f"Deleted {len(ids)} task(s)."
 
-    single_fn = getattr(db_module, "delete_task", None)
-    if callable(single_fn):
-        for tid in ids:
-            _call_with_supported_kwargs(single_fn, task_id=tid, id=tid)
-        return True, f"Deleted {len(ids)} task(s)."
-
-    return (
-        False,
-        "db.py mein delete_task / delete_tasks_bulk helper missing hai. Neeche diya hua snippet add kar do.",
-    )
+    single_fn = getattr(db_module, "delete_task", None) or delete_task
+    for tid in ids:
+        _call_with_supported_kwargs(single_fn, task_id=tid, id=tid)
+    return True, f"Deleted {len(ids)} task(s)."
 
 
 def _clear_extraction_state(reset_audio: bool = False):
