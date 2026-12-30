@@ -393,14 +393,14 @@ try:
                     st.warning("Client name required.")
 
         
-       for c in clients:
-    cid = c.get("id")
-    col_info, col_act = st.columns([5, 1])
-    with col_info:
-        st.markdown(
-            f'<div class="af-panel"><strong style="font-size:1.04rem;">{safe_html(c.get("name", ""))}</strong>'
-            f'<br><span style="color:#B8A9F5;font-size:0.88rem;">{safe_html(c.get("notes") or c.get("retainer") or "Active")}</span></div>',
-            unsafe_allow_html=True,
+            for c in clients:
+                cid = c.get("id")
+                col_info, col_act = st.columns([5, 1])
+            with col_info:
+                st.markdown(
+                f'<div class="af-panel"><strong style="font-size:1.04rem;">{safe_html(c.get("name", ""))}</strong>'
+                f'<br><span style="color:#B8A9F5;font-size:0.88rem;">{safe_html(c.get("notes") or c.get("retainer") or "Active")}</span></div>',
+                unsafe_allow_html=True,
         )
     with col_act:
         if cid is not None and st.button("Remove", key=f"del_client_{cid}"):
@@ -409,8 +409,8 @@ try:
             st.session_state["toast_msg"] = "Client removed."
             st.rerun()
 
-    elif page == "Meetings & AI Extractor":
-    st.markdown(
+        elif page == "Meetings & AI Extractor":
+            st.markdown(
             '<div class="af-hero"><div class="af-badge">Unified Multi-Modal AI</div>'
             "<h1>Meetings & AI Extractor</h1>"
             "<p>Merge text notes with multiple audio clips into one deduplicated summary and task board.</p></div>",
@@ -482,11 +482,11 @@ try:
                     except Exception as e:
                         st.error(f"Save error: {e}")
 
-    elif page == "Tasks":
-        st.markdown(
-            '<div class="af-hero"><div class="af-badge">Execution Board</div>'
-            "<h1>Tasks Board</h1><p>Track deliverables, owners, deadlines, and live status.</p></div>",
-            unsafe_allow_html=True,
+            elif page == "Tasks":
+                st.markdown(
+                '<div class="af-hero"><div class="af-badge">Execution Board</div>'
+                "<h1>Tasks Board</h1><p>Track deliverables, owners, deadlines, and live status.</p></div>",
+                unsafe_allow_html=True,
         )
         filter_options = ["All"] + list(client_map.keys())
         col_filter, col_done, col_clear = st.columns([2.2, 1, 1.2])

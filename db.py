@@ -125,5 +125,4 @@ def delete_tasks_bulk(ids=None, task_ids=None):
     return supabase.table("tasks").delete().in_("id", target_ids).execute()
 
 def delete_client(client_id: int) -> None:
-    sb = _get_client()
-    sb.table("clients").delete().eq("id", client_id).execute() 
+    supabase.table("clients").delete().eq("id", client_id).execute()
