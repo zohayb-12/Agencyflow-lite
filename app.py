@@ -483,101 +483,101 @@ try:
                     except Exception as e:
                         st.error(f"Save error: {e}")
 
-            elif page == "Tasks":
-                st.markdown(
-                '<div class="af-hero"><div class="af-badge">Execution Board</div>'
-                "<h1>Tasks Board</h1><p>Track deliverables, owners, deadlines, and live status.</p></div>",
-                unsafe_allow_html=True,
-        )
-        filter_options = ["All"] + list(client_map.keys())
-        col_filter, col_done, col_clear = st.columns([2.2, 1, 1.2])
-        selected_filter = col_filter.selectbox("Filter by Client", filter_options)
-        client_filter_id = None if selected_filter == "All" else client_map.get(selected_filter)
+    elif page == "Tasks":
+        st.markdown(
+        '<div class="af-hero"><div class="af-badge">Execution Board</div>'
+        "<h1>Tasks Board</h1><p>Track deliverables, owners, deadlines, and live status.</p></div>",
+        unsafe_allow_html=True,
+)
+filter_options = ["All"] + list(client_map.keys())
+col_filter, col_done, col_clear = st.columns([2.2, 1, 1.2])
+selected_filter = col_filter.selectbox("Filter by Client", filter_options)
+client_filter_id = None if selected_filter == "All" else client_map.get(selected_filter)
 
-        tasks = cached_list_tasks(client_filter_id)
-        if client_filter_id is not None and tasks and "client_id" in tasks[0]:
-            tasks = [t for t in tasks if t.get("client_id") == client_filter_id]
+tasks = cached_list_tasks(client_filter_id)
+if client_filter_id is not None and tasks and "client_id" in tasks[0]:
+    tasks = [t for t in tasks if t.get("client_id") == client_filter_id]
 
-        done_ids = [t.get("id") for t in tasks if t.get("status") == "Done" and t.get("id") is not None]
-        scope_ids = [t.get("id") for t in tasks if t.get("id") is not None]
+done_ids = [t.get("id") for t in tasks if t.get("status") == "Done" and t.get("id") is not None]
+scope_ids = [t.get("id") for t in tasks if t.get("id") is not None]
 
-        with col_done:
-            st.write("")
-            if st.button(f"Clear Done ({len(done_ids)})", disabled=not done_ids, use_container_width=True):
-                ok, msg = _delete_tasks_from_db(done_ids)
-                if ok:
-                    clear_db_cache()
-                    st.session_state["toast_msg"] = msg
-                    st.rerun()
-                else:
-                    st.error(msg)
+with col_done:
+    st.write("")
+    if st.button(f"Clear Done ({len(done_ids)})", disabled=not done_ids, use_container_width=True):
+        ok, msg = _delete_tasks_from_db(done_ids)
+        if ok:
+            clear_db_cache()
+            st.session_state["toast_msg"] = msg
+            st.rerun()
+        else:
+            st.error(msg)
 
-        with col_clear:
-            st.write("")
-            clear_label = "Clear Filtered" if client_filter_id is not None else "Clear All Tasks"
-            if st.button(clear_label, disabled=not scope_ids, use_container_width=True):
-                st.session_state["confirm_clear_tasks"] = selected_filter
-                st.rerun()
+with col_clear:
+    st.write("")
+    clear_label = "Clear Filtered" if client_filter_id is not None else "Clear All Tasks"
+    if st.button(clear_label, disabled=not scope_ids, use_container_width=True):
+        st.session_state["confirm_clear_tasks"] = selected_filter
+        st.rerun()
 
-        if st.session_state.get("confirm_clear_tasks") == selected_filter and scope_ids:
-            st.warning(f"Confirm: '{selected_filter}' ke {len(scope_ids)} task(s) permanently delete karne hain?")
-            c_yes, c_no = st.columns([1, 1])
-            if c_yes.button("Yes, Delete", type="primary", use_container_width=True):
-                ok, msg = _delete_tasks_from_db(scope_ids)
-                st.session_state.pop("confirm_clear_tasks", None)
-                if ok:
-                    clear_db_cache()
-                    st.session_state["toast_msg"] = msg
-                    st.rerun()
-                else:
-                    st.error(msg)
-            if c_no.button("Cancel", use_container_width=True):
-                st.session_state.pop("confirm_clear_tasks", None)
-                st.rerun()
+if st.session_state.get("confirm_clear_tasks") == selected_filter and scope_ids:
+    st.warning(f"Confirm: '{selected_filter}' ke {len(scope_ids)} task(s) permanently delete karne hain?")
+    c_yes, c_no = st.columns([1, 1])
+    if c_yes.button("Yes, Delete", type="primary", use_container_width=True):
+        ok, msg = _delete_tasks_from_db(scope_ids)
+        st.session_state.pop("confirm_clear_tasks", None)
+        if ok:
+            clear_db_cache()
+            st.session_state["toast_msg"] = msg
+            st.rerun()
+        else:
+            st.error(msg)
+    if c_no.button("Cancel", use_container_width=True):
+        st.session_state.pop("confirm_clear_tasks", None)
+        st.rerun()
 
-        statuses = ["To Do", "In Progress", "Done"]
+statuses = ["To Do", "In Progress", "Done"]
 
-        if not tasks:
-            st.info("No tasks in this view.")
+if not tasks:
+    st.info("No tasks in this view.")
 
-        for idx_row, t in enumerate(tasks):
-            tid = t.get("id")
-            key_base = tid if tid is not None else f"row_{idx_row}"
-            client_label = client_name_by_id.get(t.get("client_id"), "")
-            st.markdown('<div class="af-panel">', unsafe_allow_html=True)
-            col1, col2, col3, col4, col5 = st.columns([3.8, 1.8, 1.8, 1.8, 0.9])
-            title_txt = f"**{t.get('task', '')}**"
-            if client_label:
-                title_txt += f"  ·  `{client_label}`"
-            col1.markdown(title_txt)
-            col2.caption(f"Owner: {t.get('owner', 'TBD')}")
-            col3.caption(f"Due: {t.get('due_date', 'TBD')}")
-            current_status = t.get("status", "To Do")
-            s_idx = statuses.index(current_status) if current_status in statuses else 0
-            new_status = col4.selectbox(
-                "Status",
-                statuses,
-                index=s_idx,
-                key=f"status_{key_base}",
-                label_visibility="collapsed",
-            )
-            delete_clicked = col5.button("✕", key=f"del_{key_base}", help="Delete task")
-            st.markdown("</div>", unsafe_allow_html=True)
+for idx_row, t in enumerate(tasks):
+    tid = t.get("id")
+    key_base = tid if tid is not None else f"row_{idx_row}"
+    client_label = client_name_by_id.get(t.get("client_id"), "")
+    st.markdown('<div class="af-panel">', unsafe_allow_html=True)
+    col1, col2, col3, col4, col5 = st.columns([3.8, 1.8, 1.8, 1.8, 0.9])
+    title_txt = f"**{t.get('task', '')}**"
+    if client_label:
+        title_txt += f"  ·  `{client_label}`"
+    col1.markdown(title_txt)
+    col2.caption(f"Owner: {t.get('owner', 'TBD')}")
+    col3.caption(f"Due: {t.get('due_date', 'TBD')}")
+    current_status = t.get("status", "To Do")
+    s_idx = statuses.index(current_status) if current_status in statuses else 0
+    new_status = col4.selectbox(
+        "Status",
+        statuses,
+        index=s_idx,
+        key=f"status_{key_base}",
+        label_visibility="collapsed",
+    )
+    delete_clicked = col5.button("✕", key=f"del_{key_base}", help="Delete task")
+    st.markdown("</div>", unsafe_allow_html=True)
 
-            if delete_clicked:
-                if tid is None:
-                    st.error("Task ID missing; sync data first.")
-                else:
-                    ok, msg = _delete_tasks_from_db([tid])
-                    if ok:
-                        clear_db_cache()
-                        st.session_state["toast_msg"] = msg
-                        st.rerun()
-                    else:
-                        st.error(msg)
-            elif new_status != current_status and tid is not None:
-                update_task_status(tid, new_status)
+    if delete_clicked:
+        if tid is None:
+            st.error("Task ID missing; sync data first.")
+        else:
+            ok, msg = _delete_tasks_from_db([tid])
+            if ok:
                 clear_db_cache()
+                st.session_state["toast_msg"] = msg
                 st.rerun()
+            else:
+                st.error(msg)
+    elif new_status != current_status and tid is not None:
+        update_task_status(tid, new_status)
+        clear_db_cache()
+        st.rerun()
 except Exception as page_err:
     st.exception(page_err)
