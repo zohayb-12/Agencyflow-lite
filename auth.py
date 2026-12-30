@@ -1,3 +1,4 @@
+import html
 import hmac
 import os
 import streamlit as st
@@ -30,6 +31,9 @@ def require_login() -> None:
         if hmac.compare_digest(entered, expected):
             st.session_state["auth_ok"] = True
             st.rerun()
-        st.error("Ghalat password.")
+        st.error("Wrong password.")
 
     st.stop()
+
+    def safe_html(value) -> str:
+    return html.escape(str(value or ""))

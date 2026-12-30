@@ -7,7 +7,7 @@ from pathlib import Path
 
 import streamlit as st
 from dotenv import load_dotenv
-from google import genai
+from google import auth, genai
 from google.genai import types
 
 import db as db_module
@@ -20,8 +20,7 @@ from db import (
 )
 
 load_dotenv()
-from auth import require_login
-
+from auth import require_login, safe_html
 st.set_page_config(
     page_title="AgencyFlow Lite",
     page_icon="⚡",
