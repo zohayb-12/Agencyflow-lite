@@ -20,6 +20,7 @@ from db import (
 )
 
 load_dotenv()
+from auth import require_login
 
 st.set_page_config(
     page_title="AgencyFlow Lite",
@@ -315,6 +316,7 @@ if "toast_msg" in st.session_state:
     st.toast(st.session_state.pop("toast_msg"))
 
 try:
+    require_login()
     clients = cached_list_clients()
     all_tasks_preview = cached_list_tasks(None)
 except Exception as db_err:
