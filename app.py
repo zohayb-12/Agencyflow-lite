@@ -398,6 +398,12 @@ try:
                 unsafe_allow_html=True,
             )
 
+            cid = c.get("id")
+            if cid is not None and st.button("Remove", key=f"del_client_{cid}"):
+                delete_client(cid)
+                clear_db_cache()
+                st.session_state["toast_msg"] = "Client removed."
+                st.rerun()
     elif page == "Meetings & AI Extractor":
         st.markdown(
             '<div class="af-hero"><div class="af-badge">Unified Multi-Modal AI</div>'
