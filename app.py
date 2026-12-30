@@ -20,7 +20,8 @@ from db import (
 )
 
 load_dotenv()
-from auth import require_login, safe_html
+from auth import require_login
+import html
 st.set_page_config(
     page_title="AgencyFlow Lite",
     page_icon="⚡",
@@ -28,6 +29,8 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
+def safe_html(value) -> str:
+    return html.escape(str(value or ""))
 
 @st.cache_data(show_spinner=False)
 def load_css(css_path: str) -> str:
