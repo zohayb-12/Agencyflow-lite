@@ -391,12 +391,13 @@ try:
                 else:
                     st.warning("Client name required.")
 
+        
         for c in clients:
             st.markdown(
-                f'<div class="af-panel"><strong style="font-size:1.04rem;">{c.get("name", "")}</strong>'
-                f'<br><span style="color:#B8A9F5;font-size:0.88rem;">{c.get("notes") or c.get("retainer") or "Active account"}</span></div>',
+                f'<div class="af-panel"><strong style="font-size:1.04rem;">{safe_html(c.get("name", ""))}</strong>'
+                f'<br><span style="color:#B8A9F5;font-size:0.88rem;">{safe_html(c.get("notes") or c.get("retainer") or "Active")}</span></div>',
                 unsafe_allow_html=True,
-            )
+    )
 
     elif page == "Meetings & AI Extractor":
         st.markdown(
@@ -442,7 +443,7 @@ try:
             if "extracted_result" in st.session_state:
                 res = st.session_state["extracted_result"]
                 st.markdown("### Unified Summary")
-                st.markdown(f'<div class="af-panel">{res.get("summary", "")}</div>', unsafe_allow_html=True)
+                st.markdown(f'<div class="af-panel">{safe_html(res.get("summary", ""))}</div>', unsafe_allow_html=True)
 
                 st.markdown("### Extracted Tasks Preview")
                 st.json(res.get("tasks", []))
