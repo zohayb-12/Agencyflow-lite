@@ -11,12 +11,14 @@ from google import auth, genai
 from google.genai import types
 
 import db as db_module
+from db import delete_client
 from db import (
     create_client,
     create_tasks_bulk,
     list_clients,
     list_tasks,
     update_task_status,
+    delete_client
 )
 
 load_dotenv()
