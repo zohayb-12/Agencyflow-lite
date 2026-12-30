@@ -64,12 +64,7 @@ def create_meeting_record(
     try:
         res = supabase.table("meetings").insert(payload).execute()
     except Exception:
-        fallback = {
-            "client_id": client_id,
-            "title": title,
-            "notes": text_notes,
-            "summary": summary,
-        }
+        fallback = {"name": payload.get("name", "")}
         res = supabase.table("meetings").insert(fallback).execute()
     return res.data[0] if res.data else payload
 
