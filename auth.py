@@ -36,4 +36,4 @@ def require_login() -> None:
     st.stop()
 
     def safe_html(value) -> str:
-    return html.escape(str(value or ""))
+        return html.escape(str(value or ""))
